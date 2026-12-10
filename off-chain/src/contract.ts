@@ -6,6 +6,7 @@ import {
   SETTINGS_TOKEN_NAME,
   walletConfigToData,
   launchParts,
+  walletMintParts,
 } from "@contracts-library/meshjs";
 
 import {
@@ -75,28 +76,34 @@ export async function buildDeploySmartWalletTx(
   const seed = utxos[0];
   if (!seed) throw new Error("No UTxOs in wallet");
 
-  const settingsParams = {
-    seedUtxo: { txHash: seed.txHash, outputIndex: seed.outputIndex },
-    proposeAuth: { kind: "key" as const, hash: adminKeyHash },
-    applyAuth: { kind: "key" as const, hash: adminKeyHash },
-    applyDelay: 0,
-    settingsTokenName: SETTINGS_TOKEN_NAME,
+  const settingsPolicyId = "93b5b51b8bd1c181cf54acd1a3a5918654c83435e4a26d95d0b37884";
+
+  const { script: walletScript } = getSmartWalletScripts(
+    seed,
+    settingsPolicyId,
+    adminKeyHash,
+  );
+
+  const WALLET_TOKEN_NAME = "57414c4c4554";
+
+  const datum = {
+    spenders: [],
+    depositors: [],
   };
 
-  const script = settingsScript(settingsParams);
-  const initialValue = walletConfigToData(walletConfig);
-
-  const parts = launchParts({
-    script,
+  const parts = walletMintParts({
+    script: walletScript,
+    walletTokenName: WALLET_TOKEN_NAME,
     seedUtxo: seed,
-    datum: { current: initialValue, next: null, nextApply: null },
-    applyAuth: settingsParams.applyAuth,
+    datum,
+    admin: { kind: "key", hash: adminKeyHash },
+    registerScripts: [],
     networkId: 0,
   });
 
-  // Find and update the settings output
+  // Increase ADA if needed (same trick as before)
   const updatedParts = parts.map((part: any) => {
-    if (part.label === "settings" && part.output?.amount) {
+    if (part.label === "wallet" && part.output?.amount) {
       return {
         ...part,
         output: {
@@ -111,11 +118,9 @@ export async function buildDeploySmartWalletTx(
     return part;
   });
 
-  console.log("Parts labels:", updatedParts.map((p: any) => p.label));
-
   const tx = await builder.build(updatedParts, { payer: wallet });
 
-  console.log("Settings deployed successfully (built)");
+  console.log("Smart Wallet transaction built");
   return tx;
 }
 
