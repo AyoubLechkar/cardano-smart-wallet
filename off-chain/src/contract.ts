@@ -1,4 +1,14 @@
 import {
+  smartWalletScript,
+  smartWalletScriptAddress,
+  settingsScript,
+  settingsScriptAddress,
+  SETTINGS_TOKEN_NAME,
+  walletConfigToData,
+  launchParts,
+} from "@contracts-library/meshjs";
+
+import {
   applyParamsToScript,
   builtinByteString,
   BuiltinByteString,
@@ -23,6 +33,91 @@ import {
 } from "@meshsdk/core";
 
 import { bundledBlueprint } from "./blueprint.generated.js";
+
+
+// Example: 2-of-3 multisig wallet
+const walletConfig = {
+  members: [
+    "86a15ab31bbc088a3dc4cde5c8d078e8e7c7d52cf74457c90863b2a4",
+    "86a15ab31bbc088a3dc4cde5c8d078e8e7c7d52cf74457c90863b2a4",
+    "86a15ab31bbc088a3dc4cde5c8d078e8e7c7d52cf74457c90863b2a4",
+  ],
+  threshold: 1,
+};
+
+// --- Smart Wallet helpers ---
+
+export function getSmartWalletScripts(
+  seedUtxo: { txHash: string; outputIndex: number },
+  settingsPolicyId: string,
+  adminKeyHash: string,
+) {
+  const params = {
+    seedUtxo: { txHash: seedUtxo.txHash, outputIndex: seedUtxo.outputIndex },
+    settingsPolicy: settingsPolicyId,
+    settingsTokenName: SETTINGS_TOKEN_NAME,
+    walletTokenName: "57414c4c4554", // "WALLET" in hex
+    admin: { kind: "key" as const, hash: adminKeyHash },
+  };
+
+  const script = smartWalletScript(params);
+  const address = smartWalletScriptAddress(script, 0); // 0 = testnet
+
+  return { script, address, params };
+}
+
+export async function buildDeploySmartWalletTx(
+  builder: TxBuilder,
+  wallet: TxWallet,
+  adminKeyHash: string,
+) {
+  const { utxos } = await builder.readPayer(wallet);
+  const seed = utxos[0];
+  if (!seed) throw new Error("No UTxOs in wallet");
+
+  const settingsParams = {
+    seedUtxo: { txHash: seed.txHash, outputIndex: seed.outputIndex },
+    proposeAuth: { kind: "key" as const, hash: adminKeyHash },
+    applyAuth: { kind: "key" as const, hash: adminKeyHash },
+    applyDelay: 0,
+    settingsTokenName: SETTINGS_TOKEN_NAME,
+  };
+
+  const script = settingsScript(settingsParams);
+  const initialValue = walletConfigToData(walletConfig);
+
+  const parts = launchParts({
+    script,
+    seedUtxo: seed,
+    datum: { current: initialValue, next: null, nextApply: null },
+    applyAuth: settingsParams.applyAuth,
+    networkId: 0,
+  });
+
+  // Find and update the settings output
+  const updatedParts = parts.map((part: any) => {
+    if (part.label === "settings" && part.output?.amount) {
+      return {
+        ...part,
+        output: {
+          ...part.output,
+          amount: {
+            ...part.output.amount,
+            coin: 5_000_000n,
+          },
+        },
+      };
+    }
+    return part;
+  });
+
+  console.log("Parts labels:", updatedParts.map((p: any) => p.label));
+
+  const tx = await builder.build(updatedParts, { payer: wallet });
+
+  console.log("Settings deployed successfully (built)");
+  return tx;
+}
 
 // Core, framework-agnostic bindings for the GiftCard contract. This module has
 // no Node-only dependencies (no `fs`), so it is safe to import in a browser
@@ -236,7 +331,7 @@ export class GiftCardContract {
         spend.pubKey({ utxo: seed, label: "seed" }),
         mint.plutus({
           script: { code: giftCardScript, version: LANGUAGE_VERSION },
-          redeemer: { data: mConStr0([]) },
+          redeemer: { data: "" },
           assets: { [tokenNameHex]: 1n },
         }),
         output({
