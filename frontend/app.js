@@ -38,3 +38,11 @@ function send() {
     currentLimit = currentLimit - amount;
   }
 }
+
+function resetLimit() {
+  currentLimit = Number(document.getElementById("limit").value);
+  document.getElementById("result").innerHTML = `
+    <strong>Limit reset</strong><br><br>
+    Daily limit is now <strong>${currentLimit} ADA</strong>
+  `;
+}

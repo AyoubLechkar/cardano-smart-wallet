@@ -9,6 +9,10 @@ Uses the ContractsLibrary Smart Wallet and Settings contracts.
 - **Address:** `addr_test1wr5wqpd8aa6xt0a8gzyqque7wywf830jjvxwg5yqjlcwhrqhkzk7v`
 - **Policy ID:** `e8e005a7ef7465bfa7408800733e711c93c5f2930ce4508097f0eb8c`
 - **Transaction:** `048705d5eb1d70a39830f8de60240f3a75faea1aac2ab26c3a67b12a930d1083`
+### Daily Limit Policy
+- **Script Hash:** `b2f96b064cf091d57d09c6f79b0b2ee23f223c860046850d2f7ab140`
+- Status: Compiled and ready to be added as a spender on the wallet
+
 
 ### Settings Contract
 - **Address:** `addr_test1wzfmtdgm30gurqw02jkdrga9jxr9fjp5xhj2ymv46zeh3pq8rdaah`
