@@ -1,0 +1,65 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html { scroll-behavior: smooth; scroll-padding-top: 95px; }
+body { min-width: 320px; overflow-x: hidden; }
+
+@layer components {
+  .eyebrow {
+    @apply flex items-center gap-2 text-[11px] font-bold tracking-[2px] text-brandHi uppercase;
+  }
+  .eyebrow-line { @apply inline-block w-6 h-px bg-brandHi; }
+
+  .btn {
+    @apply inline-flex items-center justify-center gap-3 min-h-[48px] px-5 rounded-xl
+           text-sm font-bold transition-transform duration-200 hover:-translate-y-0.5
+           focus:outline-none focus-visible:ring-2 focus-visible:ring-brandHi/60;
+  }
+  .btn-primary {
+    @apply bg-gradient-to-br from-[#4c7ef1] to-[#6d9fff] text-white
+           shadow-[0_9px_30px_rgba(71,119,237,.22)] hover:shadow-[0_12px_35px_rgba(71,119,237,.35)];
+  }
+  .btn-quiet {
+    @apply bg-white/[.06] text-[#b5c2d8] border border-line;
+  }
+  .card {
+    @apply border border-line rounded-2xl bg-gradient-to-br from-panel2/90 to-[#0c1426]/95
+           shadow-[0_18px_45px_rgba(0,0,0,.16)];
+  }
+  .field-label {
+    @apply flex justify-between text-xs font-semibold text-[#b8c4d9];
+  }
+  .input-shell {
+    @apply flex items-center border border-line rounded-lg bg-[#101b30] px-3;
+  }
+  .input-shell input {
+    @apply w-full min-w-0 h-11 bg-transparent outline-none text-white text-sm;
+  }
+}
+/* ----- Custom scrollbar ----- */
+/* Firefox */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #4c7ef1 #080d1b;
+}
+
+/* WebKit / Chromium / Safari / Edge */
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+*::-webkit-scrollbar-track {
+  background: #080d1b;
+}
+*::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, #4c7ef1, #6d9fff);
+  border-radius: 999px;
+  border: 2px solid #080d1b;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: linear-gradient(180deg, #6d9fff, #8ab4ff);
+}
+*::-webkit-scrollbar-corner {
+  background: #080d1b;
+}
