@@ -1,12 +1,22 @@
+// import {
+//   smartWalletScript,
+//   smartWalletScriptAddress,
+//   settingsScript,
+//   settingsScriptAddress,
+//   SETTINGS_TOKEN_NAME,
+//   walletConfigToData,
+//   launchParts,
+//   walletMintParts,
+// } from "@contracts-library/meshjs";
+
 import {
   smartWalletScript,
   smartWalletScriptAddress,
-  settingsScript,
-  settingsScriptAddress,
   SETTINGS_TOKEN_NAME,
-  walletConfigToData,
-  launchParts,
   walletMintParts,
+  lovelaceSpendingPeriodLimitScript,
+  spendingPeriodStateToData,
+  type WalletDatum,
 } from "@contracts-library/meshjs";
 
 import {
@@ -37,32 +47,50 @@ import { bundledBlueprint } from "./blueprint.generated.js";
 
 
 // Example: 2-of-3 multisig wallet
-const walletConfig = {
-  members: [
-    "86a15ab31bbc088a3dc4cde5c8d078e8e7c7d52cf74457c90863b2a4",
-    "86a15ab31bbc088a3dc4cde5c8d078e8e7c7d52cf74457c90863b2a4",
-    "86a15ab31bbc088a3dc4cde5c8d078e8e7c7d52cf74457c90863b2a4",
-  ],
-  threshold: 1,
+
+
+export const WALLET_TOKEN_NAME = "57414c4c4554"; // WALLET
+
+export const DEFAULT_SETTINGS_POLICY_ID =
+  "93b5b51b8bd1c181cf54acd1a3a5918654c83435e4a26d95d0b37884";
+
+export const DEFAULT_SPENDING_LIMIT = {
+  interval: 86_400_000,
+  maxSpend: 10_000_000,
 };
 
-// --- Smart Wallet helpers ---
+export type SmartWalletDeploymentOptions = {
+  settingsPolicyId?: string;
+  networkId?: 0 | 1;
+  initialLovelace?: bigint;
+  spendingLimit?: {
+    interval: number;
+    maxSpend: number;
+  };
+};
 
 export function getSmartWalletScripts(
   seedUtxo: { txHash: string; outputIndex: number },
   settingsPolicyId: string,
   adminKeyHash: string,
+  networkId: 0 | 1 = 0,
 ) {
   const params = {
-    seedUtxo: { txHash: seedUtxo.txHash, outputIndex: seedUtxo.outputIndex },
+    seedUtxo: {
+      txHash: seedUtxo.txHash,
+      outputIndex: seedUtxo.outputIndex,
+    },
     settingsPolicy: settingsPolicyId,
     settingsTokenName: SETTINGS_TOKEN_NAME,
-    walletTokenName: "57414c4c4554", // "WALLET" in hex
-    admin: { kind: "key" as const, hash: adminKeyHash },
+    walletTokenName: WALLET_TOKEN_NAME,
+    admin: {
+      kind: "key" as const,
+      hash: adminKeyHash,
+    },
   };
 
   const script = smartWalletScript(params);
-  const address = smartWalletScriptAddress(script, 0); // 0 = testnet
+  const address = smartWalletScriptAddress(script, networkId);
 
   return { script, address, params };
 }
@@ -71,23 +99,106 @@ export async function buildDeploySmartWalletTx(
   builder: TxBuilder,
   wallet: TxWallet,
   adminKeyHash: string,
+  options: SmartWalletDeploymentOptions = {},
 ) {
+  const {
+    settingsPolicyId = DEFAULT_SETTINGS_POLICY_ID,
+    networkId = 0,
+    initialLovelace = 5_000_000n,
+    spendingLimit = DEFAULT_SPENDING_LIMIT,
+  } = options;
+
+  if (!/^[0-9a-f]{56}$/i.test(adminKeyHash)) {
+    throw new Error("Invalid admin payment key hash");
+  }
+
+  if (!/^[0-9a-f]{56}$/i.test(settingsPolicyId)) {
+    throw new Error("Invalid Settings policy ID");
+  }
+
+  if (
+    !Number.isSafeInteger(spendingLimit.interval) ||
+    spendingLimit.interval <= 0 ||
+    !Number.isSafeInteger(spendingLimit.maxSpend) ||
+    spendingLimit.maxSpend <= 0
+  ) {
+    throw new Error("Invalid spending-limit configuration");
+  }
+
+  if (initialLovelace < 1_500_000n) {
+    throw new Error("Initial wallet balance must be at least 1.5 ADA");
+  }
+
   const { utxos } = await builder.readPayer(wallet);
-  const seed = utxos[0];
-  if (!seed) throw new Error("No UTxOs in wallet");
+  const seedInput = utxos[0];
 
-  const settingsPolicyId = "93b5b51b8bd1c181cf54acd1a3a5918654c83435e4a26d95d0b37884";
+  console.log("Seed UTxO:", seedInput.txHash, seedInput.outputIndex);
 
-  const { script: walletScript } = getSmartWalletScripts(
-    seed,
+  console.log("Deployment verification:");
+  console.log("Seed UTxO:", `${seedInput.txHash}#${seedInput.outputIndex}`);
+  console.log("Admin payment key hash:", adminKeyHash);
+  console.log("Settings policy ID:", settingsPolicyId);
+  console.log("Initial wallet balance:", initialLovelace.toString(), "lovelace");
+
+  if (!seedInput) {
+    throw new Error("No UTxOs available to create the Smart Wallet");
+  }
+
+  // Convert the payer UTxO into the Mesh UTxO shape expected by walletMintParts.
+  const seed: UTxO = {
+  input: {
+    txHash: seedInput.txHash,
+    outputIndex: seedInput.outputIndex,
+  },
+  output: {
+    address: seedInput.address,
+    amount: Object.entries(seedInput.value).map(([unit, quantity]) => ({
+      unit,
+      quantity: String(quantity),
+    })),
+  },
+};
+
+  const { script: walletScript, address } = getSmartWalletScripts(
+    {
+      txHash: seedInput.txHash,
+      outputIndex: seedInput.outputIndex,
+    },
     settingsPolicyId,
     adminKeyHash,
+    networkId,
   );
 
-  const WALLET_TOKEN_NAME = "57414c4c4554";
+  const walletHash = resolveScriptHash(
+    walletScript.code,
+    walletScript.version,
+  );
 
-  const datum = {
-    spenders: [],
+  const periodLimitScript = lovelaceSpendingPeriodLimitScript({
+    wallet: {
+      kind: "script",
+      hash: walletHash,
+    },
+    walletTokenName: WALLET_TOKEN_NAME,
+    interval: spendingLimit.interval,
+    maxSpend: spendingLimit.maxSpend,
+  });
+
+  const periodLimitHash = resolveScriptHash(
+    periodLimitScript.code,
+    periodLimitScript.version,
+  );
+
+  const datum: WalletDatum = {
+    spenders: [
+      {
+        scriptHash: periodLimitHash,
+        data: spendingPeriodStateToData({
+          period: 0,
+          accSpend: 0,
+        }),
+      },
+    ],
     depositors: [],
   };
 
@@ -96,12 +207,14 @@ export async function buildDeploySmartWalletTx(
     walletTokenName: WALLET_TOKEN_NAME,
     seedUtxo: seed,
     datum,
-    admin: { kind: "key", hash: adminKeyHash },
-    registerScripts: [],
-    networkId: 0,
+    admin: {
+      kind: "key",
+      hash: adminKeyHash,
+    },
+    registerScripts: [periodLimitScript],
+    networkId,
   });
 
-  // Increase ADA if needed (same trick as before)
   const updatedParts = parts.map((part: any) => {
     if (part.label === "wallet" && part.output?.amount) {
       return {
@@ -110,19 +223,30 @@ export async function buildDeploySmartWalletTx(
           ...part.output,
           amount: {
             ...part.output.amount,
-            coin: 5_000_000n,
+            coin: initialLovelace,
           },
         },
       };
     }
+
     return part;
   });
 
-  const tx = await builder.build(updatedParts, { payer: wallet });
+  const tx = await builder.build(updatedParts, {
+  payer: wallet,
+  canSelect: (utxo) =>
+    utxo.txHash !== seedInput.txHash ||
+    utxo.outputIndex !== seedInput.outputIndex,
+});
 
   console.log("Smart Wallet transaction built");
+  console.log("Wallet address:", address);
+  console.log("Wallet script hash:", walletHash);
+  console.log("Spending limit script hash:", periodLimitHash);
+
   return tx;
 }
+
 
 // Core, framework-agnostic bindings for the GiftCard contract. This module has
 // no Node-only dependencies (no `fs`), so it is safe to import in a browser

@@ -1,62 +1,88 @@
+
 import {
   MeshWallet,
-  BlockfrostProvider,
   TxBuilder,
-  mConStr0,
-  applyParamsToScript,
-  output,
+  resolveScriptHash,
   collateral,
 } from "@meshsdk/core";
+
+import { loadEnv, createProvider } from "./node.js";
 
 import {
   smartWalletScript,
   walletSpendParts,
+  lovelaceSpendingPeriodLimitScript,
+  spendingPeriodStateToData,
 } from "@contracts-library/meshjs";
 
-import { readFileSync } from "node:fs";
+import { config } from "dotenv";
+
+config({ path: "../.env" });
 
 async function main() {
-  const mnemonic = process.env.WALLET_MNEMONIC?.trim().split(/\s+/);
+  const result = loadEnv();
 
-  if (!mnemonic || mnemonic.length !== 24) {
-    throw new Error("Set WALLET_MNEMONIC to your 24-word test wallet mnemonic.");
+  if (!result.ok) {
+    throw new Error(
+      `Missing environment variables: ${result.missing.join(", ")}`
+    );
   }
 
-  const provider = new BlockfrostProvider(
-    "https://blockfrost1yunfrs8305qg7davr4e.cardano-preprod.blockfrost-m1.dmtr.host/api/v0"
-  );
+  const env = result.env;
+  const provider = createProvider(env.provider);
 
   const builder = new TxBuilder({
-    network: "preprod",
+    network: env.network,
     provider,
   });
 
   const wallet = new MeshWallet({
-    networkId: 0,
+    networkId: env.networkId,
     fetcher: provider,
     submitter: provider,
     key: {
       type: "mnemonic",
-      words: mnemonic,
+      words: env.mnemonic,
     },
   });
 
+  await wallet.init();
+
+  // Select test stage.
+  const stage = process.env.TEST_STAGE ?? "first";
+
+  if (!["first", "exceed", "reset"].includes(stage)) {
+    throw new Error(
+      "TEST_STAGE must be 'first', 'exceed', or 'reset'."
+    );
+  }
+
+  // Payment wallet.
   const paymentAddress = await wallet.getChangeAddress();
+
+  console.log("Derived address:", paymentAddress);
 
   const paymentUtxos =
     await provider.fetchAddressUTxOs(paymentAddress);
 
-  // STAGE 1: Split the payment UTxO if necessary.
+  console.log("Payment address:", paymentAddress);
+  console.log("Payment UTxOs:", paymentUtxos.length);
+
+  // Split payment UTxO if necessary.
   if (paymentUtxos.length === 1) {
     console.log("Splitting payment UTxO...");
 
     const splitTx = await builder.build(
-      output({
+      {
+        type: "output",
         address: paymentAddress,
-        value: {
-          lovelace: 5_000_000n,
-        },
-      }),
+        amount: [
+          {
+            unit: "lovelace",
+            quantity: "5000000",
+          },
+        ],
+      },
       {
         payer: wallet,
       }
@@ -72,7 +98,6 @@ async function main() {
 
     console.log("Split transaction submitted:", submitted.txHash);
     console.log("Wait for confirmation, then run again.");
-
     return;
   }
 
@@ -80,7 +105,7 @@ async function main() {
     throw new Error("Not enough payment UTxOs.");
   }
 
-  // Select the smallest ADA-only UTxO for collateral.
+  // Select ADA-only collateral.
   const collateralCandidates = paymentUtxos.filter(
     (u) =>
       u.output.amount.length === 1 &&
@@ -95,13 +120,13 @@ async function main() {
     (a, b) =>
       Number(
         BigInt(a.output.amount[0].quantity) -
-        BigInt(b.output.amount[0].quantity)
+          BigInt(b.output.amount[0].quantity)
       )
   )[0];
 
-  // Fetch smart wallet and settings UTxOs.
+  // Smart wallet and settings addresses.
   const walletAddress =
-    "addr_test1wr5wqpd8aa6xt0a8gzyqque7wywf830jjvxwg5yqjlcwhrqhkzk7v";
+    "addr_test1wzeyk0qpemr5pd4a25feg555paf4fss99lh6hlg0pz209zsdj7tsj";
 
   const settingsAddress =
     "addr_test1wzfmtdgm30gurqw02jkdrga9jxr9fjp5xhj2ymv46zeh3pq8rdaah";
@@ -111,33 +136,74 @@ async function main() {
     provider.fetchAddressUTxOs(settingsAddress),
   ]);
 
-  const walletUtxo = utxos.find(
-    (u) =>
-      u.input.txHash ===
-        "e42b1f4c468402395a6b25e2065d47cc03035c31e09ca983814a4ac52dc1c01a" &&
-      u.input.outputIndex === 1
+  const walletNftUnit =
+    "b24b3c01cec740b6bd55139452940f5354c2052fefabfd0f0894f28a57414c4c4554";
+
+  const settingsNftUnit =
+    "93b5b51b8bd1c181cf54acd1a3a5918654c83435e4a26d95d0b3788473657474696e6773";
+
+  const walletUtxo = utxos.find((u) =>
+    u.output.amount.some((a) => a.unit === walletNftUnit)
   );
 
-  const settingsUtxo = settingsUtxos[0];
+  const settingsUtxo = settingsUtxos.find((u) =>
+    u.output.amount.some((a) => a.unit === settingsNftUnit)
+  );
 
-  if (!walletUtxo || !settingsUtxo) {
-    throw new Error("Expected smart wallet or settings UTxO not found.");
+  if (!walletUtxo) {
+    throw new Error("Expected smart wallet UTxO not found.");
   }
 
+  if (!settingsUtxo) {
+    throw new Error("Expected settings UTxO not found.");
+  }
+
+  console.log("Settings UTxO inline datum:");
+  console.dir(settingsUtxo.output.plutusData, { depth: null });
+
+  console.log("Settings UTxO assets:");
+  console.dir(settingsUtxo.output.amount, { depth: null });
+
+  console.log("Settings UTxO:", settingsUtxo.input);
+  console.log("Smart Wallet UTxO:", walletUtxo.input);
+
+
+  const walletBalance = BigInt(
+    walletUtxo.output.amount.find((a) => a.unit === "lovelace")
+      ?.quantity ?? "0"
+  );
+
+  console.log(
+    "Smart wallet balance:",
+    Number(walletBalance) / 1_000_000,
+    "ADA"
+  );
+
+  console.log("Current wallet inline datum:");
+  console.dir(walletUtxo.output.plutusData, { depth: null });
+
   console.log("Smart wallet UTxO found.");
+  console.log("Settings UTxO found.");
   console.log("Collateral UTxO selected.");
 
+  // Smart wallet parameters.
   const adminKeyHash =
     "86a15ab31bbc088a3dc4cde5c8d078e8e7c7d52cf74457c90863b2a4";
 
   const settingsPolicyId =
     "93b5b51b8bd1c181cf54acd1a3a5918654c83435e4a26d95d0b37884";
 
-  const seed = {
-    txHash:
-      "06d6438c8209343337765003593f4d412a2e0a95f5be481072a3e62c8904a5ff",
-    outputIndex: 1,
-  };
+  const walletAdminKeyHash =
+  "0227b5473751b54218515e68670cec0d466118234989fd8d19655f16";
+
+const settingsSignerKeyHash =
+  "86a15ab31bbc088a3dc4cde5c8d078e8e7c7d52cf74457c90863b2a4";
+
+const seed = {
+  txHash:
+    "be3e8bb39b1e1426e3770043786fc97d186d820826bc88567c01987feff52c5c",
+  outputIndex: 0,
+};
 
   const walletScript = smartWalletScript({
     seedUtxo: seed,
@@ -146,52 +212,125 @@ async function main() {
     walletTokenName: "57414c4c4554",
     admin: {
       kind: "key",
-      hash: adminKeyHash,
+      hash: walletAdminKeyHash,
     },
   });
 
-  const blueprint = JSON.parse(
-    readFileSync("../on-chain/plutus.json", "utf8")
+  const walletScriptHash =
+    "b24b3c01cec740b6bd55139452940f5354c2052fefabfd0f0894f28a";
+
+  const actualWalletScriptHash =
+  resolveScriptHash(walletScript.code, "V3");
+
+console.log("Recreated wallet script hash:", actualWalletScriptHash);
+
+if (actualWalletScriptHash !== walletScriptHash) {
+  throw new Error("Smart wallet script hash mismatch. Stopping.");
+}
+
+
+  // Recreate the registered spending-period validator.
+  const periodLimitScript = lovelaceSpendingPeriodLimitScript({
+    wallet: {
+      kind: "script",
+      hash: walletScriptHash,
+    },
+    walletTokenName: "57414c4c4554",
+    interval: 86_400_000,
+    maxSpend: 10_000_000,
+  });
+
+  const periodLimitHash = resolveScriptHash(
+    periodLimitScript.code,
+    "V3"
   );
 
-  const validator = blueprint.validators.find(
-    (v: any) => v.title === "daily_limit.daily_limit.spend"
-  );
+  const periodLimitHashExpected =
+    "93bbde1867471a1573aeaadf9ba2caca9c1d79740245b392e388a6e9";
 
-  if (!validator) {
-    throw new Error("Daily limit validator not found.");
+  console.log("Period limit script hash:", periodLimitHash);
+
+  if (periodLimitHash !== periodLimitHashExpected) {
+    throw new Error(
+      "Period-limit script hash does not match the expected hash."
+    );
   }
 
-  const appliedDailyLimitScript = applyParamsToScript(
-    validator.compiledCode,
-    [
-      "e8e005a7ef7465bfa7408800733e711c93c5f2930ce4508097f0eb8c",
-      10_000_000,
-    ]
+  // Test configuration.
+  const recipient =
+    "addr_test1qqpz0d28xagm2ssc290xsecvasx5vcgcydycnlvdr9j479hld8h450h5hwg6g2vkvteqexl4zp9xzkfnksn4mxwsue2qdc6nxy";
+
+  const payoutAmount =
+    stage === "first" ? 8_000_000n : 3_000_000n;
+
+  const previousSpend =
+  stage === "first" ? 0 : 8_000_000;
+
+const expectedSpend =
+  previousSpend + Number(payoutAmount);
+
+  // Keep at least 1.5 ADA in the wallet continuation.
+  const minimumWalletBalance = 1_500_000n;
+
+  if (walletBalance < payoutAmount + minimumWalletBalance) {
+    throw new Error(
+      `Insufficient smart wallet balance. ` +
+      `Required: ${Number(payoutAmount + minimumWalletBalance) / 1_000_000} ADA ` +
+      `(payout plus minimum continuation balance).`
+    );
+  }
+
+    // Validity interval: keep the entire transaction inside one UTC day.
+  const intervalMs = 86_400_000;
+  const now = Date.now();
+
+  const periodEnd =
+    (Math.floor(now / intervalMs) + 1) * intervalMs;
+
+  const validityFrom = now;
+  const validityUntil = Math.min(
+    now + 5 * 60 * 1000,
+    periodEnd - 1
   );
 
-  const recipient =
-  "addr_test1qqpz0d28xagm2ssc290xsecvasx5vcgcydycnlvdr9j479hld8h450h5hwg6g2vkvteqexl4zp9xzkfnksn4mxwsue2qdc6nxy";
-  const payoutAmount = 2_000_000n;
+  if (validityUntil <= validityFrom) {
+    throw new Error("Could not create a valid spending interval.");
+  }
 
+
+  console.log(`Test stage: ${stage}`);
+
+  console.log(
+    `Attempting withdrawal: ${Number(payoutAmount) / 1_000_000} ADA`
+  );
+
+  console.log(
+  `Expected accumulated spending: ${expectedSpend / 1_000_000} ADA`
+);
+
+  console.log("Maximum allowed: 10 ADA.");
+
+  // Updated wallet datum.
   const walletDatum = {
     spenders: [
       {
-        scriptHash:
-          "e8e78b3c472661e06ef71a8520b8e3c267724d5d14b1854c530c5ee4",
-        data: mConStr0([]),
+        scriptHash: periodLimitHash,
+        data: spendingPeriodStateToData({
+          period: periodEnd,
+          accSpend: expectedSpend,
+        }),
       },
     ],
     depositors: [],
   };
 
   try {
-    console.log("Building spend transaction...");
-
     const parts = walletSpendParts({
       script: walletScript,
       walletUtxo,
       settingsUtxo,
+      validFrom: validityFrom,
+      validUntil: validityUntil,
       datum: walletDatum,
       payoutAddress: recipient,
       payoutAmount: [
@@ -203,18 +342,17 @@ async function main() {
       changeAmount: [
         {
           unit: "lovelace",
-          quantity: "3000000",
+          quantity: (walletBalance - payoutAmount).toString(),
         },
         {
-          unit:
-            "e8e005a7ef7465bfa7408800733e711c93c5f2930ce4508097f0eb8c57414c4c4554",
+          unit: walletNftUnit,
           quantity: "1",
         },
       ],
-      signers: [adminKeyHash],
+      signers: [settingsSignerKeyHash],
       spenderScripts: [
         {
-          code: appliedDailyLimitScript,
+          code: periodLimitScript.code,
           version: "V3",
         },
       ],
@@ -223,37 +361,47 @@ async function main() {
     const tx = await builder.build(
       [
         ...parts,
-        collateral({
-          utxo: collateralUtxo,
-        }),
+        collateral({ utxo: collateralUtxo }),
       ],
       {
         payer: wallet,
-
-        canSelect: (candidate) =>
-          candidate.txHash !== collateralUtxo.input.txHash ||
-          candidate.outputIndex !== collateralUtxo.input.outputIndex,
-
         topUpCollateral: false,
       }
     );
 
-    console.log("Transaction built. Fee:", tx.fee);
+    console.log("Transaction built successfully.");
+    console.log("Fee:", tx.fee);
 
-    await tx.sign();
+    if (stage === "first") {
+      await tx.sign();
 
-    console.log("Transaction signed. Submitting...");
+      const submitted = await tx.submit({
+        submitter: wallet,
+      });
 
-    const submitted = await tx.submit({
-      submitter: wallet,
-    });
+      console.log("First withdrawal submitted:", submitted.txHash);
+      console.log("Wait for confirmation before running the exceed test.");
+    } else {
+      console.log(
+        "UNEXPECTED: Transaction built despite exceeding the spending limit."
+      );
+      console.log("Transaction was NOT submitted.");
+    }
+  } catch (error) {
+    console.log("Transaction rejected during local evaluation.");
 
-    console.log("Transaction submitted:", submitted.txHash);
-  } catch (e: any) {
-    console.error("Spend failed:", e.message);
+    const cause = (error as any)?.cause;
+
+    console.dir(cause?.failures, { depth: 10 });
+    console.dir(cause?.cause?.logs, { depth: 10 });
+
+    if (stage === "first") {
+      throw error;
+    }
   }
 }
 
-main().catch((e) => {
-  console.error(e.message);
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
 });

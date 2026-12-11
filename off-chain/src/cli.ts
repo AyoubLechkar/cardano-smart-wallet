@@ -1,5 +1,10 @@
 import { getBundledValidators, hasBundledBlueprint } from "./contract.js";
 import { createGiftCardContractFromEnv, loadEnv, topupOnDevnet } from "./node.js";
+import { TxBuilder } from "@meshsdk/core";
+import {
+  buildDeploySmartWalletTx,
+  DEFAULT_SETTINGS_POLICY_ID,
+} from "./contract.js";
 
 // Runnable entry point for `just dev` / `npm start` and the `create` / `redeem`
 // commands. It submits real transactions when the blueprint is bundled and the
@@ -96,6 +101,54 @@ async function redeem(createTxHash: string): Promise<void> {
   console.log(`  tx: ${txHash}`);
 }
 
+async function deploySmartWallet(): Promise<void> {
+  const env = requireEnv();
+
+  const adminKeyHash = process.env.ADMIN_PAYMENT_KEY_HASH;
+  if (!adminKeyHash) {
+    throw new Error(
+      "Missing ADMIN_PAYMENT_KEY_HASH. Add your admin payment key hash to .env.",
+    );
+  }
+
+  const { wallet, provider } =
+    await createGiftCardContractFromEnv({ env });
+
+  const builder = new TxBuilder({
+  provider,
+  submitter: provider,
+  network: env.network,
+});
+
+  const built = await buildDeploySmartWalletTx(
+    builder,
+    wallet,
+    adminKeyHash,
+    {
+      networkId: env.networkId,
+      settingsPolicyId:
+        process.env.SETTINGS_POLICY_ID ?? DEFAULT_SETTINGS_POLICY_ID,
+    },
+  );
+
+  console.log("\nTransaction details:");
+  console.dir(built, { depth: 5 });
+
+  if (process.env.SUBMIT_SMART_WALLET !== "true") {
+    console.log("");
+    console.log("Smart Wallet transaction built successfully.");
+    console.log("Dry run only. Nothing was signed or submitted.");
+    console.log("Set SUBMIT_SMART_WALLET=true in .env to submit.");
+    return;
+  }
+
+  await built.sign();
+  const txHash = await built.submit();
+
+  console.log("Smart Wallet deployment submitted.");
+  console.log("Transaction hash:", txHash);
+}
+
 async function main(): Promise<void> {
   const [command, ...args] = process.argv.slice(2);
 
@@ -116,9 +169,14 @@ async function main(): Promise<void> {
       }
       await redeem(args[0]!);
       break;
+    case "deploy-smart-wallet":
+      await deploySmartWallet();
+      break;
     default:
-      throw new Error(`Unknown command "${command}". Use: status | create | redeem`);
-  }
+      throw new Error(
+        `Unknown command "${command}". Use: status | create | redeem | deploy-smart-wallet`,
+      );  
+    }
 }
 
 main().catch((err) => {
