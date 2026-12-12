@@ -176,7 +176,7 @@ const submitted = await unsignedTx.submit({
 
 console.log("Deposit submitted:", submitted.txHash);
 
-  console.log("Deposit submitted:", txHash);
+  console.log("Deposit submitted:", submitted.txHash);
   console.log("Wait for confirmation before running the withdrawal test.");
 }
 

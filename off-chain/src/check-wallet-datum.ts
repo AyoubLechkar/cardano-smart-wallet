@@ -1,5 +1,5 @@
 
-import { BlockfrostProvider } from "@meshsdk/core";
+import { BlockfrostProvider, deserializeDatum } from "@meshsdk/core";
 
 async function main() {
   const provider = new BlockfrostProvider(
@@ -7,12 +7,12 @@ async function main() {
   );
 
   const address =
-    "addr_test1wr5wqpd8aa6xt0a8gzyqque7wywf830jjvxwg5yqjlcwhrqhkzk7v";
+    "addr_test1wzeyk0qpemr5pd4a25feg555paf4fss99lh6hlg0pz209zsdj7tsj";
 
   const utxos = await provider.fetchAddressUTxOs(address);
 
   const walletNftUnit =
-    "e8e005a7ef7465bfa7408800733e711c93c5f2930ce4508097f0eb8c57414c4c4554";
+    "b24b3c01cec740b6bd55139452940f5354c2052fefabfd0f0894f28a57414c4c4554";
 
   const walletUtxo = utxos.find((u) =>
     u.output.amount.some((a) => a.unit === walletNftUnit)
@@ -22,11 +22,17 @@ async function main() {
     throw new Error("Smart wallet UTxO not found.");
   }
 
+  const rawDatum = walletUtxo.output.plutusData;
+
+  if (!rawDatum) {
+    throw new Error("Wallet has no inline datum.");
+  }
+
   console.log("Wallet UTxO:");
   console.log(walletUtxo.input);
 
-  console.log("Inline datum:");
-  console.dir(walletUtxo.output.plutusData, { depth: null });
+  console.log("Decoded wallet datum:");
+  console.dir(deserializeDatum(rawDatum), { depth: null });
 }
 
 main().catch(console.error);
